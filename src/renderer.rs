@@ -1772,18 +1772,7 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn capture_screenshot(
-        &mut self,
-        camera: &Camera,
-        settings: &RenderSettings,
-        path: &Path,
-    ) -> Result<(), String> {
-        let w = self.config.width.max(1);
-        let h = self.config.height.max(1);
-
-        // Render into a dedicated texture matching the surface format, then copy out?
-        // Wait: surface format might be Bgra8UnormSrgb! Let's handle Bgra -> Rgba swizzle if needed.
-        let fmt = self.config.format;
+    fn create_offscreen_target(&self, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
         let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("screenshot-color"),
             size: wgpu::Extent3d {
@@ -1794,15 +1783,23 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: fmt,
+            format: self.config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = Self::create_depth_view(&self.device, w, h);
+        (color_tex, color_view, depth_view)
+    }
 
-        self.prepare_scene_pass(camera, settings, w, h);
-
+    fn finish_offscreen_png(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        color_tex: &wgpu::Texture,
+        w: u32,
+        h: u32,
+        path: &Path,
+    ) -> Result<(), String> {
         let unpadded_row = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_row = ((unpadded_row + align - 1) / align) * align;
@@ -1814,15 +1811,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("screenshot-encoder"),
-            });
-        self.encode_scene_pass(&mut encoder, &color_view, &depth_view, settings);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &color_tex,
+                texture: color_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1855,7 +1846,7 @@ impl Renderer {
 
         let mapped = slice.get_mapped_range();
         let is_bgra = matches!(
-            fmt,
+            self.config.format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
 
@@ -1873,16 +1864,105 @@ impl Renderer {
                 }
             } else {
                 dst_row.copy_from_slice(src_row);
+                for x in 0..w as usize {
+                    dst_row[x * 4 + 3] = 255;
+                }
             }
         }
         drop(mapped);
         staging.unmap();
 
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
         image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8)
             .map_err(|e| format!("Failed to save screenshot: {}", e))?;
         Ok(())
+    }
+
+    pub fn capture_screenshot(
+        &mut self,
+        camera: &Camera,
+        settings: &RenderSettings,
+        path: &Path,
+    ) -> Result<(), String> {
+        let w = self.config.width.max(1);
+        let h = self.config.height.max(1);
+        let (color_tex, color_view, depth_view) = self.create_offscreen_target(w, h);
+        self.prepare_scene_pass(camera, settings, w, h);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("screenshot-encoder"),
+            });
+        self.encode_scene_pass(&mut encoder, &color_view, &depth_view, settings);
+        self.finish_offscreen_png(encoder, &color_tex, w, h, path)
+    }
+
+    /// Captures the 3D scene together with the full egui studio UI overlay into a PNG file.
+    pub fn capture_ui_screenshot(
+        &mut self,
+        camera: &Camera,
+        settings: &RenderSettings,
+        egui_ctx: &egui::Context,
+        egui_output: egui::FullOutput,
+        pixels_per_point: f32,
+        path: &Path,
+    ) -> Result<(), String> {
+        let w = self.config.width.max(1);
+        let h = self.config.height.max(1);
+        let (color_tex, color_view, depth_view) = self.create_offscreen_target(w, h);
+        self.prepare_scene_pass(camera, settings, w, h);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ui-screenshot-encoder"),
+            });
+        self.encode_scene_pass(&mut encoder, &color_view, &depth_view, settings);
+
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [w, h],
+            pixels_per_point,
+        };
+        let paint_jobs = egui_ctx.tessellate(egui_output.shapes, egui_output.pixels_per_point);
+        for (id, delta) in &egui_output.textures_delta.set {
+            self.egui_renderer
+                .update_texture(&self.device, &self.queue, *id, delta);
+        }
+        self.egui_renderer.update_buffers(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &paint_jobs,
+            &screen_desc,
+        );
+        {
+            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui-screenshot-egui-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let mut rpass_static = rpass.forget_lifetime();
+            self.egui_renderer
+                .render(&mut rpass_static, &paint_jobs, &screen_desc);
+        }
+        for id in &egui_output.textures_delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+
+        self.finish_offscreen_png(encoder, &color_tex, w, h, path)
     }
 }

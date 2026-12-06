@@ -23,16 +23,21 @@ use winit::window::{Window, WindowId};
 struct CliArgs {
     model_path: Option<PathBuf>,
     benchmark_dir: Option<PathBuf>,
+    ui_screenshot: Option<PathBuf>,
 }
 
 fn parse_cli() -> CliArgs {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut model_path = None;
     let mut benchmark_dir = None;
+    let mut ui_screenshot = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--benchmark" && i + 1 < args.len() {
             benchmark_dir = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--ui-screenshot" && i + 1 < args.len() {
+            ui_screenshot = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else if model_path.is_none() && !args[i].starts_with("--") {
             model_path = Some(PathBuf::from(&args[i]));
@@ -44,6 +49,7 @@ fn parse_cli() -> CliArgs {
     CliArgs {
         model_path,
         benchmark_dir,
+        ui_screenshot,
     }
 }
 
@@ -98,6 +104,7 @@ struct App {
     last_cursor: Option<(f64, f64)>,
     last_tick: Instant,
     bench: Option<BenchmarkRunner>,
+    ui_shot_frames: usize,
 }
 
 impl App {
@@ -125,6 +132,7 @@ impl App {
             last_cursor: None,
             last_tick: Instant::now(),
             bench,
+            ui_shot_frames: 0,
         }
     }
 
@@ -590,7 +598,11 @@ impl ApplicationHandler for App {
                     self.egui_state.as_mut(),
                 ) {
                     // Drain streaming loader queue (larger budget when actively loading)
-                    let budget = if self.bench.is_some() { 50.0 } else { 12.0 };
+                    let budget = if self.bench.is_some() || self.cli.ui_screenshot.is_some() {
+                        50.0
+                    } else {
+                        12.0
+                    };
                     renderer.pump_loader(budget);
 
                     if renderer.pending_fit {
@@ -632,19 +644,54 @@ impl ApplicationHandler for App {
 
                     egui_state.handle_platform_output(window, full_output.platform_output.clone());
 
-                    match renderer.render(
-                        &self.camera,
-                        &self.settings,
-                        &self.egui_ctx,
-                        full_output,
-                        window,
-                    ) {
-                        Ok(()) => {}
-                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                            renderer.resize(window.inner_size());
+                    let mut ready_ui_shot: Option<PathBuf> = None;
+                    if let Some(out_path) = &self.cli.ui_screenshot {
+                        if renderer.load_status.finished {
+                            if let Some(err) = &renderer.load_status.error {
+                                eprintln!("UI SCREENSHOT LOAD ERROR: {err}");
+                                event_loop.exit();
+                                return;
+                            }
+                            if self.ui_shot_frames == 0 {
+                                self.camera.snap();
+                            }
+                            self.ui_shot_frames += 1;
+                            if (self.ui_shot_frames >= 60 && renderer.stats.fps > 0.0)
+                                || self.ui_shot_frames >= 120
+                            {
+                                ready_ui_shot = Some(out_path.clone());
+                            }
                         }
-                        Err(e) => {
-                            eprintln!("Render error: {e:?}");
+                    }
+
+                    if let Some(out_path) = ready_ui_shot {
+                        match renderer.capture_ui_screenshot(
+                            &self.camera,
+                            &self.settings,
+                            &self.egui_ctx,
+                            full_output,
+                            window.scale_factor() as f32,
+                            &out_path,
+                        ) {
+                            Ok(()) => println!("Saved UI screenshot: {}", out_path.display()),
+                            Err(e) => eprintln!("UI screenshot failed: {e}"),
+                        }
+                        event_loop.exit();
+                    } else {
+                        match renderer.render(
+                            &self.camera,
+                            &self.settings,
+                            &self.egui_ctx,
+                            full_output,
+                            window,
+                        ) {
+                            Ok(()) => {}
+                            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                                renderer.resize(window.inner_size());
+                            }
+                            Err(e) => {
+                                eprintln!("Render error: {e:?}");
+                            }
                         }
                     }
                 }
