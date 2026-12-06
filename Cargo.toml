@@ -1,0 +1,28 @@
+[package]
+name = "glb-viewer"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance GLB/glTF 2.0 3D model viewer capable of streaming 1GB+ models smoothly"
+
+[dependencies]
+wgpu = "24.0"
+winit = "0.30"
+egui = "0.31.1"
+egui-wgpu = "0.31.1"
+egui-winit = "0.31.1"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+memmap2 = "0.9"
+rayon = "1.10"
+glam = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytemuck = { version = "1", features = ["derive"] }
+crossbeam-channel = "0.5"
+pollster = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

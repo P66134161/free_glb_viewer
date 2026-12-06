@@ -1,0 +1,5 @@
+/target/
+screenshot_*.png
+Thumbs.db
+.DS_Store
+*.pdb
