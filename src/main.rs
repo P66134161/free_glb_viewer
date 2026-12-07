@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod bc_compress;
 mod camera;
 mod gltf_parser;

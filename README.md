@@ -17,22 +17,29 @@
 
 ## 快速開始
 
-### 1. 編譯與執行
+### 1. 直接下載（免安裝環境，Windows x64）
 
-需安裝 [Rust 工具鏈](https://www.rust-lang.org/)：
+一般使用者無需安裝 Rust 或任何開發環境，請前往 [GitHub Releases 最新版本頁面](https://github.com/P66134161/free_glb_viewer/releases/latest) 下載：
+
+- `Free-GLB-Viewer-*-win64.exe`：單檔免安裝綠色版，下載後雙擊即可直接開啟使用（已靜態連結執行期函式庫，不另彈黑底命令視窗）。
+- `Free-GLB-Viewer-*-win64.zip`：包含執行檔與說明文件的壓縮包。
+
+### 2. 從原始碼編譯與執行
+
+若要自行編譯，需安裝 [Rust 工具鏈](https://www.rust-lang.org/)：
 
 ```powershell
 # 編譯並執行 Release 版本（建議用於大型模型）
 cargo run --release
 ```
 
-或直接啟動編譯後的執行檔：
+或編譯成獨立 Windows x64 執行檔（輸出於 `target\x86_64-pc-windows-msvc\release\glb-viewer.exe`）：
 
 ```powershell
-.\target\release\glb-viewer.exe
+cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-### 2. 開啟模型
+### 3. 開啟模型
 
 支援 `.glb` 與 `.gltf`（含外部 `.bin` 與貼圖檔案），可透過以下任一方式載入：
 
